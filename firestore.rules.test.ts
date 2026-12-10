@@ -1,0 +1,110 @@
+/**
+ * Adversarial "Dirty Dozen" Firestore Security Rules verification spec.
+ * Designed for verification against Firebase Emulator (@firebase/rules-unit-testing).
+ */
+
+export const DIRTY_DOZEN_CASES = [
+  {
+    name: '01. Self-Admin Registration on /users/{uid}',
+    operation: 'create',
+    path: 'users/attacker_uid',
+    auth: { uid: 'attacker_uid', email: 'attacker@example.com', email_verified: true },
+    payload: {
+      uid: 'attacker_uid',
+      displayName: 'Attacker',
+      email: 'attacker@example.com',
+      phone: '',
+      role: 'admin',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '02. Role Escalation Update on /users/{uid}',
+    operation: 'update',
+    path: 'users/customer_uid',
+    auth: { uid: 'customer_uid', email: 'cust@example.com', email_verified: true },
+    payload: { role: 'admin' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '03. Cross-User Profile Read',
+    operation: 'get',
+    path: 'users/victim_uid',
+    auth: { uid: 'attacker_uid', email: 'attacker@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '04. Unverified Admin Email Spoof',
+    operation: 'list',
+    path: 'bookings',
+    auth: { uid: 'spoof_uid', email: 'arefvozz@gmail.com', email_verified: false },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '05. Unscoped Booking List Scrape',
+    operation: 'list',
+    path: 'bookings',
+    auth: { uid: 'customer_uid', email: 'cust@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '06. Impersonated Booking Creation (wrong userId)',
+    operation: 'create',
+    path: 'bookings/b_impersonated',
+    auth: { uid: 'attacker_uid', email: 'attacker@example.com', email_verified: true },
+    payload: { userId: 'victim_uid', status: 'pending' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '07. Orphan Booking Without Atomic Slot Lock',
+    operation: 'create',
+    path: 'bookings/b_orphan',
+    auth: { uid: 'customer_uid', email: 'cust@example.com', email_verified: true },
+    payload: { userId: 'customer_uid', status: 'pending' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '08. Slot ID Determinism Bypass',
+    operation: 'create',
+    path: 'bookings/b_bypass',
+    auth: { uid: 'customer_uid', email: 'cust@example.com', email_verified: true },
+    payload: {
+      barberId: 'barber_kamran',
+      date: '2026-12-15',
+      time: '14:00',
+      slotId: 'fake_bypass_slot_id',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '09. Shadow Ghost Field Injection',
+    operation: 'create',
+    path: 'bookings/b_ghost',
+    auth: { uid: 'customer_uid', email: 'cust@example.com', email_verified: true },
+    payload: { isFree: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Cancelled Booking Resurrection by Customer',
+    operation: 'update',
+    path: 'bookings/b_cancelled',
+    auth: { uid: 'customer_uid', email: 'cust@example.com', email_verified: true },
+    payload: { status: 'confirmed' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Deleting Another User Slot Lock',
+    operation: 'delete',
+    path: 'booking_slots/barber_kamran__2026-12-15__1400',
+    auth: { uid: 'attacker_uid', email: 'attacker@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. Oversized String Poisoning in Notes',
+    operation: 'create',
+    path: 'bookings/b_poison',
+    auth: { uid: 'customer_uid', email: 'cust@example.com', email_verified: true },
+    payload: { notes: 'x'.repeat(2000) },
+    expected: 'PERMISSION_DENIED',
+  },
+] as const;

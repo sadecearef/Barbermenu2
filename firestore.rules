@@ -1,0 +1,294 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isBarberAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'arefvozz@gmail.com',
+          'sadecearef@gmail.com',
+          'mraref00@gmail.com'
+        ];
+    }
+
+    function isOwnerBarber(barberId) {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && (
+          (barberId == 'barber_aref' && request.auth.token.email.lower() == 'arefvozz@gmail.com') ||
+          (barberId == 'barber_omer' && request.auth.token.email.lower() == 'sadecearef@gmail.com') ||
+          (barberId == 'barber_ali' && request.auth.token.email.lower() == 'mraref00@gmail.com')
+        );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // 1. Users Collection (PII isolated to owner or verified barber admin)
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'displayName', 'email', 'phone', 'role', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'role', 'createdAt', 'updatedAt'])
+          && data.uid is string && data.uid.size() <= 128
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+          && data.phone is string && data.phone.size() <= 30
+          && data.role in ['customer', 'admin']
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(userId) && ((request.auth != null && request.auth.uid == userId) || isBarberAdmin());
+      allow list: if isBarberAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
+
+      allow create: if request.auth != null
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUser(request.resource.data)
+        && request.resource.data.uid == userId
+        && (request.resource.data.role == 'customer' || isBarberAdmin())
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if request.auth != null
+        && isValidId(userId)
+        && isValidUser(request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && (
+          (request.auth.uid == userId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt']))
+          || (isBarberAdmin()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone', 'role', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isBarberAdmin();
+    }
+
+    // 2. Barbers Catalog (Fixed 3 barbers: Aref, Omer, Ali; each barber admin edits only their own doc)
+    match /barbers/{barberId} {
+      function isValidBarber(data) {
+        return data.keys().hasAll(['id', 'name', 'specialty', 'experience', 'bio', 'photoUrl', 'active', 'sortOrder', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['id', 'name', 'specialty', 'experience', 'bio', 'photoUrl', 'whatsappPhone', 'email', 'active', 'sortOrder', 'serviceIds', 'createdAt', 'updatedAt'])
+          && data.id is string && data.id.size() <= 64
+          && data.name is string && data.name.size() <= 80
+          && data.specialty is string && data.specialty.size() <= 100
+          && data.experience is string && data.experience.size() <= 40
+          && data.bio is string && data.bio.size() <= 300
+          && data.photoUrl is string && data.photoUrl.size() <= 500
+          && (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 30))
+          && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+          && data.active is bool
+          && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
+          && (!('serviceIds' in data) || (data.serviceIds is list && data.serviceIds.size() <= 30 && (data.serviceIds.size() == 0 || data.serviceIds[0] is string)))
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(barberId) && (isOwnerBarber(barberId) || isBarberAdmin() || (resource != null && resource.data.active == true));
+      allow list: if resource.data.active == true || isBarberAdmin();
+
+      allow create: if isOwnerBarber(barberId)
+        && isValidId(barberId)
+        && barberId in ['barber_aref', 'barber_omer', 'barber_ali']
+        && isValidBarber(request.resource.data)
+        && request.resource.data.id == barberId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isOwnerBarber(barberId)
+        && isValidId(barberId)
+        && isValidBarber(request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'specialty', 'experience', 'bio', 'photoUrl',
+          'whatsappPhone', 'email', 'active', 'sortOrder', 'serviceIds', 'updatedAt'
+        ]);
+
+      // Only allow cleaning up legacy pre-migration barber docs; fixed 3 barbers cannot be deleted
+      allow delete: if isValidId(barberId)
+        && isBarberAdmin()
+        && barberId in ['barber_kamran', 'barber_elvin', 'barber_tural'];
+    }
+
+    // 3. Services Catalog (Active services readable; verified barber admins write)
+    match /services/{serviceId} {
+      function isValidService(data) {
+        return data.keys().hasAll(['id', 'name', 'description', 'durationMin', 'priceAzn', 'categoryKey', 'imageUrl', 'active', 'sortOrder', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['id', 'name', 'description', 'durationMin', 'priceAzn', 'categoryKey', 'imageUrl', 'active', 'sortOrder', 'createdAt', 'updatedAt'])
+          && data.id is string && data.id.size() <= 64
+          && data.name is string && data.name.size() <= 80
+          && data.description is string && data.description.size() <= 300
+          && data.durationMin is number && data.durationMin >= 10 && data.durationMin <= 240
+          && data.priceAzn is number && data.priceAzn >= 1 && data.priceAzn <= 1000
+          && data.categoryKey in ['haircut', 'beard', 'styling', 'premium']
+          && data.imageUrl is string && data.imageUrl.size() <= 500
+          && data.active is bool
+          && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(serviceId) && (isBarberAdmin() || (resource != null && resource.data.active == true));
+      allow list: if resource.data.active == true || isBarberAdmin();
+
+      allow create: if isBarberAdmin()
+        && isValidId(serviceId)
+        && isValidService(request.resource.data)
+        && request.resource.data.id == serviceId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isBarberAdmin()
+        && isValidId(serviceId)
+        && isValidService(request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'durationMin', 'priceAzn', 'categoryKey', 'imageUrl', 'active', 'sortOrder', 'updatedAt']);
+
+      allow delete: if isValidId(serviceId) && isBarberAdmin();
+    }
+
+    // 4. Bookings (Strictly private to booking owner or matching barber admin; mandatory SMS-verified phone)
+    match /bookings/{bookingId} {
+      function isValidBooking(data) {
+        return data.keys().hasAll([
+            'id', 'slotId', 'userId', 'customerName', 'customerEmail', 'customerPhone',
+            'barberId', 'barberName', 'serviceId', 'serviceName', 'priceAzn', 'durationMin',
+            'date', 'time', 'status', 'notes', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'slotId', 'userId', 'customerName', 'customerEmail', 'customerPhone',
+            'barberId', 'barberName', 'serviceId', 'serviceName', 'priceAzn', 'durationMin',
+            'date', 'time', 'status', 'notes', 'createdAt', 'updatedAt'
+          ])
+          && data.customerName is string && data.customerName.size() <= 80
+          && data.customerEmail is string && data.customerEmail.size() <= 160
+          && data.customerPhone is string && data.customerPhone.size() >= 7 && data.customerPhone.size() <= 30
+          && data.barberId is string && data.barberId in ['barber_aref', 'barber_omer', 'barber_ali']
+          && data.barberName is string && data.barberName.size() <= 80
+          && data.serviceId is string && data.serviceId.size() <= 64
+          && data.serviceName is string && data.serviceName.size() <= 80
+          && data.priceAzn is number && data.priceAzn >= 1 && data.priceAzn <= 1000
+          && data.durationMin is number && data.durationMin >= 10 && data.durationMin <= 240
+          && data.date is string && data.date.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$')
+          && data.time is string && data.time.matches('^(1[0-8]):(00|30)$')
+          && data.slotId == (data.barberId + '__' + data.date + '__' + data.time[0:2] + data.time[3:5])
+          && data.status in ['pending', 'confirmed', 'cancelled', 'completed']
+          && data.notes is string && data.notes.size() <= 240
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(bookingId) && request.auth != null && (resource.data.userId == request.auth.uid || isOwnerBarber(resource.data.barberId));
+      allow list: if request.auth != null && (resource.data.userId == request.auth.uid || isOwnerBarber(resource.data.barberId));
+
+      allow create: if request.auth != null
+        && isValidId(bookingId)
+        && isValidBooking(request.resource.data)
+        && request.resource.data.id == bookingId
+        && request.resource.data.userId == request.auth.uid
+        && request.auth.token.phone_number is string
+        && request.auth.token.phone_number.size() >= 7
+        && request.resource.data.customerPhone == request.auth.token.phone_number
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.serviceId in ['service_haircut', 'service_beard', 'service_styling', 'service_premium']
+            || exists(/databases/$(database)/documents/services/$(request.resource.data.serviceId)))
+        && existsAfter(/databases/$(database)/documents/booking_slots/$(request.resource.data.slotId));
+
+      allow update: if request.auth != null
+        && isValidId(bookingId)
+        && request.resource.data.status in ['pending', 'confirmed', 'cancelled', 'completed']
+        && request.resource.data.updatedAt == request.time
+        && (
+          (resource.data.userId == request.auth.uid
+            && resource.data.status in ['pending', 'confirmed']
+            && request.resource.data.status == 'cancelled'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (isOwnerBarber(resource.data.barberId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(bookingId) && isOwnerBarber(resource.data.barberId);
+    }
+
+    // 5. Booking Slots (Non-PII real-time slot availability & atomic lock)
+    match /booking_slots/{slotId} {
+      function isValidBookingSlot(data) {
+        return data.keys().hasAll(['slotId', 'barberId', 'date', 'time', 'bookingId', 'status', 'createdAt'])
+          && data.keys().hasOnly(['slotId', 'barberId', 'date', 'time', 'bookingId', 'status', 'createdAt'])
+          && data.barberId is string && data.barberId.size() <= 64
+          && data.date is string && data.date.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$')
+          && data.time is string && data.time.matches('^(1[0-8]):(00|30)$')
+          && data.slotId == (data.barberId + '__' + data.date + '__' + data.time[0:2] + data.time[3:5])
+          && data.bookingId is string && data.bookingId.size() <= 128
+          && data.status == 'reserved'
+          && data.createdAt is timestamp;
+      }
+
+      allow get: if isValidId(slotId) && (resource == null || (resource.data.status == 'reserved' && resource.data.barberId is string));
+      allow list: if resource.data.status == 'reserved' && resource.data.barberId is string;
+
+      allow create: if request.auth != null
+        && isValidId(slotId)
+        && isValidBookingSlot(request.resource.data)
+        && request.resource.data.slotId == slotId
+        && request.resource.data.status == 'reserved'
+        && request.resource.data.createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.slotId == slotId;
+
+      allow update: if false;
+
+      allow delete: if request.auth != null
+        && isValidId(slotId)
+        && (isOwnerBarber(resource.data.barberId)
+            || get(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.userId == request.auth.uid);
+    }
+
+    // 6. Barber Gallery (Publicly viewable work portfolio; strictly managed per barber)
+    match /gallery/{itemId} {
+      function isValidGalleryItem(data) {
+        return data.keys().hasAll(['id', 'barberId', 'barberName', 'title', 'imageUrl', 'active', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['id', 'barberId', 'barberName', 'title', 'imageUrl', 'active', 'createdAt', 'updatedAt'])
+          && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+          && data.barberId is string && data.barberId in ['barber_aref', 'barber_omer', 'barber_ali']
+          && data.barberName is string && data.barberName.size() >= 1 && data.barberName.size() <= 80
+          && data.title is string && data.title.size() <= 120
+          && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 1000
+          && data.active is bool
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(itemId) && (resource == null || resource.data.active == true || isBarberAdmin());
+      allow list: if resource.data.active == true || isBarberAdmin();
+
+      allow create: if isValidId(itemId)
+        && isValidGalleryItem(request.resource.data)
+        && request.resource.data.id == itemId
+        && request.resource.data.active == true
+        && isOwnerBarber(request.resource.data.barberId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isValidId(itemId)
+        && isValidGalleryItem(request.resource.data)
+        && isOwnerBarber(resource.data.barberId)
+        && request.resource.data.barberId == resource.data.barberId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'imageUrl', 'barberName', 'active', 'updatedAt']);
+
+      allow delete: if isValidId(itemId) && isOwnerBarber(resource.data.barberId);
+    }
+  }
+}
